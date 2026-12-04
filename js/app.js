@@ -2034,6 +2034,13 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
       }
     }
 
+    // Hide 3rd Contact leads from non-admin agent queues unless a callback is due
+    const isThirdContact =
+      String(l.status || "")
+        .toLowerCase()
+        .trim() === "3rd contact";
+    if (!userIsAdmin && isThirdContact && !isDueCallback) return false;
+
     // 🔧 FIX: Never let SMSUnread bypass cool-off/callbacks on TT Leads or for non-admins
     const hasUnread =
       userIsAdmin && !isTT && (l.SMSUnread === true || l.smsUnread === true);

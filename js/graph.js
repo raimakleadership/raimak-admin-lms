@@ -1268,61 +1268,95 @@ const Graph = (() => {
 
   function applyBusinessRules(leads, contractors) {
     const now = new Date();
-    const { coolOffDays, maxLeadsPerAgent, recycleAfterDays } = Config.rules;
+    const { coolOffDays } = Config.rules;
+
+    const terminalSet = new Set(
+      (Config.terminalStatuses || []).map((s) =>
+        String(s).toLowerCase().trim(),
+      ),
+    );
+    const isTerminal = (status) =>
+      terminalSet.has(
+        String(status || "")
+          .toLowerCase()
+          .trim(),
+      );
+
+    // Only allow active, non-Admin sales agents to be flagged for recycle
+    // (Automatically excludes unassigned, Admins, and buckets like Remote/Florida Incomplete)
+    const nonAdminAgents = new Set();
+    (contractors || []).forEach((c) => {
+      const isAdminRole =
+        String(c.role || "")
+          .toLowerCase()
+          .trim() === "admin" || c.isAdmin === true;
+      if (!isAdminRole) {
+        if (c.name) {
+          nonAdminAgents.add(c.name.toLowerCase().replace(/\s+/g, " ").trim());
+        }
+        if (c.email) {
+          nonAdminAgents.add(c.email.toLowerCase().trim());
+        }
+      }
+    });
 
     const agentCounts = {};
     for (const lead of leads) {
-      if (lead.assignedTo && !Config.terminalStatuses.includes(lead.status)) {
-        agentCounts[lead.assignedTo] = (agentCounts[lead.assignedTo] || 0) + 1;
+      const owner = (lead.assignedTo || "").trim();
+      if (owner && !isTerminal(lead.status)) {
+        agentCounts[owner] = (agentCounts[owner] || 0) + 1;
       }
     }
 
     return leads.map(function (lead) {
       const flags = [];
+      const owner = (lead.assignedTo || "").trim();
+      const ownerKey = owner.toLowerCase().replace(/\s+/g, " ");
+      const isAgentLead = ownerKey !== "" && nonAdminAgents.has(ownerKey);
+      const terminal = isTerminal(lead.status);
+      const hasCallback = !!(
+        lead.callbackAt && String(lead.callbackAt).trim() !== ""
+      );
 
-      // 🚀 THE BOUNCER: Is an agent actually holding this lead?
-      // If it's unassigned (in the free pool), it cannot be "recycled".
-      const isAssigned = !!(lead.assignedTo && lead.assignedTo.trim() !== "");
+      const isNoReplyLead =
+        String(lead.leadType || lead.Lead_x0020_Type || lead.LeadType || "")
+          .toLowerCase()
+          .trim() === "no reply lead";
 
-      if (lead.lastContacted) {
-        const daysSince = (now - new Date(lead.lastContacted)) / 86400000;
-        if (
-          daysSince < coolOffDays &&
-          !Config.terminalStatuses.includes(lead.status)
-        ) {
-          flags.push("cool_off");
-        }
+      let inCoolOff = false;
+      const contactRef = lead.lastContacted || lead.lastTouchedOn;
 
-        // 🚀 TWEAK: Only flag 3rd Contacts for recycle if they are actively assigned
-        if (
-          lead.status === "3rd Contact" &&
-          daysSince >= coolOffDays &&
-          isAssigned
-        ) {
+      if (contactRef && !terminal) {
+        const contactMs = new Date(contactRef).getTime();
+        if (!isNaN(contactMs)) {
+          const daysSince = (now.getTime() - contactMs) / 86400000;
+          if (daysSince < coolOffDays) {
+            inCoolOff = true;
+            flags.push("cool_off");
+          }
         }
       }
 
-      // 🚀 THE CLOCK FIX: Check 'lastTouchedOn' first!
-      // When a lead is assigned or worked, this updates, resetting the recycle countdown
-      // so new agents aren't instantly penalized for an old createdAt date.
-      const ref = lead.lastTouchedOn || lead.lastContacted || lead.createdAt;
+      // Restrict recycle flag to non-Admin "No Reply Lead"s in 3rd Contact, out of cool-off, with no callback
+      const isThirdContact =
+        String(lead.status || "")
+          .toLowerCase()
+          .trim() === "3rd contact";
 
       if (
-        ref &&
-        !Config.terminalStatuses.includes(lead.status) &&
-        lead.status !== "3rd Contact" &&
-        isAssigned // 🚀 TWEAK: Only run the general recycle clock if an agent is holding it
-      )
-        if (
-          lead.assignedTo &&
-          agentCounts[lead.assignedTo] > maxLeadsPerAgent
-        ) {
-          flags.push("agent_overloaded");
-        }
+        isNoReplyLead &&
+        isAgentLead &&
+        !terminal &&
+        isThirdContact &&
+        !inCoolOff &&
+        !hasCallback
+      ) {
+        flags.push("needs_recycle");
+      }
 
       return Object.assign({}, lead, {
         flags: flags,
-        agentLeadCount: agentCounts[lead.assignedTo] || 0,
+        agentLeadCount: agentCounts[owner] || 0,
       });
     });
   }
