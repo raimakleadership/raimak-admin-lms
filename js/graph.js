@@ -1496,10 +1496,27 @@ const Graph = (() => {
   }
 
   function isInCoolOff(lead) {
-    if (lead.status === "New") return false;
+    // Temporary Frontier NC/SC blackout: 12/4/26 11:00 PM EST to 12/7/26 8:00 AM EST
+    const leadState = (lead.state || "").trim().toUpperCase();
+    const isBlackoutState =
+      leadState === "NC" ||
+      leadState === "SC" ||
+      leadState === "NORTH CAROLINA" ||
+      leadState === "SOUTH CAROLINA";
 
-    // 🚀 GLOBAL OVERRIDE: If they texted us, they are instantly out of cool-off everywhere
-    if (lead.SMSUnread === true || lead.smsUnread === true) return false;
+    if (isBlackoutState) {
+      const now = Date.now();
+      const blackoutStart = Date.parse("2026-12-04T23:00:00-05:00");
+      const blackoutEnd = Date.parse("2026-12-31T08:00:00-05:00");
+
+      if (now >= blackoutStart && now < blackoutEnd) {
+        return true;
+      }
+    }
+
+    const currentStatus = (lead.status || "").trim().toLowerCase();
+
+    if (currentStatus === "new") return false;
 
     if (!lead.lastContacted) return false;
     const daysSince = (new Date() - new Date(lead.lastContacted)) / 86400000;
