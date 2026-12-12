@@ -2008,6 +2008,18 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
     if (Config.terminalStatuses && Config.terminalStatuses.includes(l.status))
       return false;
 
+    // Hard-block 3rd Contact leads from non-admin agent queues (waiting to be recycled or closed)
+    const normalizedStatus = String(l.status || "")
+      .toLowerCase()
+      .replace(/\s+/g, " ")
+      .trim();
+    if (
+      !userIsAdmin &&
+      (normalizedStatus === "3rd contact" ||
+        normalizedStatus === "third contact")
+    )
+      return false;
+
     if (
       window._skippedSessionLeads &&
       window._skippedSessionLeads.includes(l.id)
@@ -2026,20 +2038,15 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
 
     if (l.callbackAt) {
       const scheduledTime = new Date(l.callbackAt).getTime();
-      const dueThreshold = filterNow.getTime() + 5 * 60000;
-      if (scheduledTime > dueThreshold) {
-        waitingForDate = true;
-      } else {
-        isDueCallback = true;
+      if (!isNaN(scheduledTime)) {
+        const dueThreshold = filterNow.getTime() + 5 * 60000;
+        if (scheduledTime > dueThreshold) {
+          waitingForDate = true;
+        } else {
+          isDueCallback = true;
+        }
       }
     }
-
-    // Hide 3rd Contact leads from non-admin agent queues unless a callback is due
-    const isThirdContact =
-      String(l.status || "")
-        .toLowerCase()
-        .trim() === "3rd contact";
-    if (!userIsAdmin && isThirdContact && !isDueCallback) return false;
 
     // 🔧 FIX: Never let SMSUnread bypass cool-off/callbacks on TT Leads or for non-admins
     const hasUnread =
