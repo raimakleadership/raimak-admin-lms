@@ -3247,13 +3247,18 @@ async function agentSaveAll(leadId) {
       ? btnDigits.slice(-10)
       : btnDigits;
 
-  const currentProducts =
-    (document.getElementById("feed-products") || {}).value || "";
+  const currentProducts = (
+    (document.getElementById("feed-products") || {}).value || ""
+  ).trim();
 
   const autoPayEl = document.querySelector(
     'input[name="feed-autopay"]:checked',
   );
-  const autoPay = autoPayEl ? autoPayEl.value : "";
+  const autoPay = (
+    autoPayEl
+      ? autoPayEl.value
+      : (document.getElementById("feed-autopay") || {}).value || ""
+  ).trim();
 
   const ttOutcome =
     (document.getElementById("feed-tt-outcome") || {}).value || "";
@@ -3427,7 +3432,10 @@ async function agentSaveAll(leadId) {
       lead.btn = btn;
       lead.BTN = btn;
     }
-    if (currentProducts) lead.currentProducts = currentProducts;
+    if (currentProducts) {
+      lead.currentProducts = currentProducts;
+      lead.CurrentProducts = currentProducts;
+    }
     if (autoPay) {
       lead.autoPay = autoPay;
       lead.AutoPay = autoPay;
