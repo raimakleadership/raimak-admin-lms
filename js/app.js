@@ -4903,6 +4903,21 @@ function completeCallbackLead(leadId) {
 // 📢 AUTOMATION & MASS MESSAGING CONTROLLER
 // ============================================================
 function renderAutomation() {
+  if (
+    typeof isAdmin === "function" &&
+    typeof isContractorUser === "function" &&
+    !isAdmin() &&
+    !isContractorUser()
+  ) {
+    if (typeof UI !== "undefined" && UI.showToast) {
+      UI.showToast(
+        "Access Restricted: Automation is for Admins and Contractors only.",
+        "error",
+      );
+    }
+    return switchView("myleads");
+  }
+
   const mainContent = document.getElementById("main-content");
   if (!mainContent) return;
 
@@ -4915,22 +4930,44 @@ function renderAutomation() {
   }
 
   const clone = template.content.cloneNode(true);
+  const isContractor =
+    typeof isContractorUser === "function" && isContractorUser();
 
-  // 🚀 NEW: Completely remove the Post-Message Status Dropdown from the DOM
+  // Remove Post-Message Status dropdown (Admin LMS never overwrites lead Status on blast)
   const postStatusSelect = clone.getElementById("auto-post-status");
   if (postStatusSelect && postStatusSelect.parentElement) {
     postStatusSelect.parentElement.remove();
   }
 
-  // 🚀 NEW: Dynamically inject the Reset Button for Non-Contractors
-  const isContractor =
-    typeof isContractorUser === "function" && isContractorUser();
+  // Remove the old Status filter dropdown (replaced by the 3-step SMS wave bar)
+  const statusSelect = clone.getElementById("auto-filter-status");
+  if (statusSelect) {
+    const statusLabel = clone.querySelector('label[for="auto-filter-status"]');
+    if (statusLabel) statusLabel.remove();
+
+    const parent = statusSelect.parentElement;
+    if (
+      parent &&
+      parent.querySelectorAll("select, input, button").length === 1
+    ) {
+      parent.remove();
+    } else {
+      statusSelect.remove();
+    }
+  }
+
+  // Locate the recipient table (and its scroll container if present)
+  const tbody = clone.getElementById("auto-recipient-tbody");
+  const table = tbody ? tbody.closest("table") : null;
+  const tableContainer =
+    (table && table.closest(".table-wrap")) || table || null;
+
   if (!isContractor) {
-    // Hunt down the Save button to append the Reset button right next to it
+    // 1. Reset to Default Button
     const saveBtn = clone.querySelector(
       'button[onclick*="saveCurrentTemplate"]',
     );
-    if (saveBtn) {
+    if (saveBtn && saveBtn.parentNode) {
       const resetBtn = document.createElement("button");
       resetBtn.className = "btn-ghost";
       resetBtn.style.cssText =
@@ -4942,19 +4979,168 @@ function renderAutomation() {
         Reset to Default
       `;
       resetBtn.onclick = () => Automation.resetCurrentTemplate();
-
-      // Insert right after the save button
       saveBtn.parentNode.insertBefore(resetBtn, saveBtn.nextSibling);
     }
+
+    // 2. Inject 3-Step Wave Bar above the table (VZ LMS layout, powered by Delivered SMS history + SMSContacted)
+    if (tableContainer && tableContainer.parentNode) {
+      const stepBar = document.createElement("div");
+      stepBar.id = "auto-wave-stepper";
+      stepBar.style.cssText =
+        "display:flex; align-items:center; gap:8px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:rgba(148, 163, 184, 0.08); border:1px solid rgba(148, 163, 184, 0.2);";
+
+      stepBar.innerHTML = `
+        <button type="button" class="auto-wave-btn" data-wave="New" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          1. New <span class="wave-count" data-count-for="New" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span style="color:#64748b; font-size:12px;">&rarr;</span>
+        <button type="button" class="auto-wave-btn" data-wave="SMS Contacted" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          2. SMS Contacted <span class="wave-count" data-count-for="SMS Contacted" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span style="color:#64748b; font-size:12px;">&rarr;</span>
+        <button type="button" class="auto-wave-btn" data-wave="SMS Contacted 2" style="padding:6px 12px; border-radius:6px; font-size:12px; font-weight:700; cursor:pointer; transition:all 0.15s ease;">
+          3. SMS Contacted 2 <span class="wave-count" data-count-for="SMS Contacted 2" style="opacity:0.85; margin-left:4px;">(0)</span>
+        </button>
+        <span id="auto-wave-cooldown-note" style="margin-left:auto; font-size:11px; color:#94a3b8; display:none;"></span>
+      `;
+
+      tableContainer.parentNode.insertBefore(stepBar, tableContainer);
+    }
+  }
+
+  // 3. Inject Quick Quantity Bar (above table) & Pagination Bar (below table)
+  if (tableContainer && tableContainer.parentNode) {
+    const qtyBar = document.createElement("div");
+    qtyBar.id = "auto-qty-bar";
+    qtyBar.style.cssText =
+      "display:flex; align-items:center; justify-content:space-between; gap:10px; flex-wrap:wrap; margin-bottom:10px; padding:8px 10px; border-radius:8px; background:rgba(37, 99, 235, 0.06); border:1px solid rgba(37, 99, 235, 0.2);";
+
+    qtyBar.innerHTML = `
+      <div style="display:flex; align-items:center; gap:8px; flex-wrap:wrap;">
+        <span style="font-size:12px; font-weight:700; color:var(--text-1, #cbd5e1);">Blast Qty:</span>
+        <input type="number" id="auto-qty-input" class="form-input" min="1" placeholder="e.g. 250" style="width:110px; padding:5px 8px; height:auto; font-size:13px;">
+        <button type="button" id="auto-qty-apply" class="btn-primary" style="padding:5px 12px; font-size:12px;">Select Qty</button>
+        <button type="button" id="auto-qty-clear" class="btn-ghost" style="padding:5px 10px; font-size:12px; color:#94a3b8;">Clear</button>
+      </div>
+      <span id="auto-eligible-summary" style="font-family:var(--font-mono, monospace); font-size:12px; color:#94a3b8;">Showing 0 of 0 eligible</span>
+    `;
+
+    tableContainer.parentNode.insertBefore(qtyBar, tableContainer);
+
+    const paginationBar = document.createElement("div");
+    paginationBar.id = "auto-pagination-bar";
+    paginationBar.style.cssText =
+      "display:flex; align-items:center; justify-content:flex-end; gap:8px; padding:10px 0 4px 0;";
+
+    paginationBar.innerHTML = `
+      <button type="button" id="auto-prev-page" class="btn-secondary" style="padding:5px 12px; font-size:12px;">&larr; Prev</button>
+      <span id="auto-page-indicator" style="font-family:var(--font-mono, monospace); font-size:12px; font-weight:600; min-width:85px; text-align:center;">Pg 1 / 1</span>
+      <button type="button" id="auto-next-page" class="btn-secondary" style="padding:5px 12px; font-size:12px;">Next &rarr;</button>
+    `;
+
+    tableContainer.parentNode.insertBefore(
+      paginationBar,
+      tableContainer.nextSibling,
+    );
   }
 
   mainContent.appendChild(clone);
 
-  // Initialize presets and load eligible audience table
+  // Default to Wave 1 on view entry
+  Automation.currentWave = "New";
+
+  // 4. Wire up Quantity & Pagination Controls
+  const qtyInput = document.getElementById("auto-qty-input");
+  const qtyApplyBtn = document.getElementById("auto-qty-apply");
+  const qtyClearBtn = document.getElementById("auto-qty-clear");
+  const prevPageBtn = document.getElementById("auto-prev-page");
+  const nextPageBtn = document.getElementById("auto-next-page");
+
+  if (qtyApplyBtn) {
+    qtyApplyBtn.addEventListener("click", () => Automation.selectByQuantity());
+  }
+  if (qtyInput) {
+    qtyInput.addEventListener("keydown", (e) => {
+      if (e.key === "Enter") {
+        e.preventDefault();
+        Automation.selectByQuantity();
+      }
+    });
+  }
+  if (qtyClearBtn) {
+    qtyClearBtn.addEventListener("click", () => Automation.clearSelection());
+  }
+  if (prevPageBtn) {
+    prevPageBtn.addEventListener("click", () => Automation.changePage(-1));
+  }
+  if (nextPageBtn) {
+    nextPageBtn.addEventListener("click", () => Automation.changePage(1));
+  }
+
+  // 5. Wire up 3-Step Wave Bar (Admins Only)
+  if (!isContractor) {
+    const agentSelect = document.getElementById("auto-filter-agent");
+    const stepButtons = document.querySelectorAll(".auto-wave-btn");
+    const cooldownNote = document.getElementById("auto-wave-cooldown-note");
+
+    const syncStepUI = () => {
+      const counts = Automation.getStepCounts();
+      const activeStep = Automation.currentWave || "New";
+
+      stepButtons.forEach((btn) => {
+        const step = btn.getAttribute("data-wave");
+        const isActive = step === activeStep;
+        const countSpan = btn.querySelector(".wave-count");
+        if (countSpan && counts[step] !== undefined) {
+          countSpan.textContent = `(${counts[step].toLocaleString()})`;
+        }
+
+        if (isActive) {
+          btn.style.background = "#2563eb";
+          btn.style.color = "#ffffff";
+          btn.style.border = "1px solid #2563eb";
+        } else {
+          btn.style.background = "transparent";
+          btn.style.color = "var(--text-1, #cbd5e1)";
+          btn.style.border = "1px solid rgba(148, 163, 184, 0.3)";
+        }
+      });
+
+      if (cooldownNote) {
+        if (counts.coolingDown > 0) {
+          const hrs = Config?.autoBlastCooldownHours ?? 48;
+          cooldownNote.textContent = `${counts.coolingDown.toLocaleString()} waiting on ${hrs}h cooldown`;
+          cooldownNote.style.display = "inline";
+        } else {
+          cooldownNote.style.display = "none";
+        }
+      }
+    };
+
+    Automation.refreshWaveUI = syncStepUI;
+
+    stepButtons.forEach((btn) => {
+      btn.addEventListener("click", () => {
+        Automation.currentWave = btn.getAttribute("data-wave");
+        if (qtyInput) qtyInput.value = "";
+        Automation.filterAudience();
+      });
+    });
+
+    if (agentSelect) {
+      agentSelect.addEventListener("change", () => {
+        if (qtyInput) qtyInput.value = "";
+        syncStepUI();
+      });
+    }
+  } else {
+    Automation.refreshWaveUI = null;
+  }
+
   Automation.loadTemplate("initial");
   Automation.filterAudience();
 
-  // 🚀 THE FIX: Restore button lock if they navigated away and came back!
+  // Restore button lock if navigating back during an active blast
   if (Automation.isBlastRunning) {
     const launchBtn = document.getElementById("btn-launch-campaign");
     if (launchBtn) {
@@ -4968,6 +5154,12 @@ const Automation = {
   isBlastRunning: false,
   selectedRecipients: new Set(),
   currentTemplateKey: "initial",
+  currentWave: "New", // "New" | "SMS Contacted" | "SMS Contacted 2"
+  filteredLeads: [],
+  currentPage: 1,
+  pageSize: 50,
+  _smsIndexCache: null,
+  _sessionOutbound: [], // Local fallback until State.smsHistory reloads
 
   // 1. Storage Helper
   getTemplates() {
@@ -4986,21 +5178,13 @@ const Automation = {
     if (textarea) {
       textarea.value = templates[this.currentTemplateKey] || "";
 
-      // 🚀 THE CONTRACTOR UI LOCKDOWN
+      // Contractor UI Lockdown
       if (typeof isContractorUser === "function" && isContractorUser()) {
         textarea.readOnly = true;
         textarea.style.backgroundColor = "#1a1a24";
         textarea.style.cursor = "not-allowed";
         textarea.style.opacity = "0.8";
         textarea.style.border = "1px solid #333";
-
-        // Restrict status filter options to "New" only
-        const statusSelect = document.getElementById("auto-filter-status");
-        if (statusSelect) {
-          statusSelect.innerHTML = '<option value="New">New</option>';
-          statusSelect.value = "New";
-          statusSelect.disabled = true;
-        }
       } else {
         textarea.readOnly = false;
         textarea.style.backgroundColor = "";
@@ -5013,9 +5197,271 @@ const Automation = {
     }
   },
 
-  // 4. Save Custom Edits to localStorage
+  // 3. Strict 10-Digit CBR Normalizer (CBR ONLY — never falls back to phone or BTN)
+  normalizeCbr(raw) {
+    const digits = String(raw || "").replace(/\D/g, "");
+    if (digits.length === 11 && digits.startsWith("1")) {
+      return digits.slice(1);
+    }
+    return digits.length === 10 ? digits : "";
+  },
+
+  getLeadCbr(lead) {
+    if (!lead) return "";
+    return this.normalizeCbr(lead.cbr || lead.CBR);
+  },
+
+  // 4. Fast Cached SMS History Index (CBR-only; outbound counted ONLY when Delivered)
+  getSmsIndex() {
+    const hist = Array.isArray(State?.smsHistory) ? State.smsHistory : [];
+    const last = hist.length ? hist[hist.length - 1] : null;
+    const cacheKey = `${hist.length}_${last?.id || ""}_${last?.timestamp || ""}_${last?.status || ""}_${this._sessionOutbound.length}`;
+
+    if (this._smsIndexCache && this._smsIndexCache.key === cacheKey) {
+      return this._smsIndexCache;
+    }
+
+    const inboundCbrs = new Set();
+    const outboundCounts = new Map();
+    const lastOutboundMs = new Map();
+    const attemptedOutboundCbrs = new Set();
+    const attemptedTimestamps = new Map();
+
+    for (let i = 0; i < hist.length; i++) {
+      const m = hist[i];
+      const cbr10 = this.normalizeCbr(m.cbr || m.CBR);
+      if (!cbr10) continue;
+
+      const dir = String(m.direction || m.Direction || "")
+        .trim()
+        .toLowerCase();
+
+      if (dir === "inbound") {
+        inboundCbrs.add(cbr10);
+      } else if (dir === "outbound") {
+        const rawTs = m.timestamp || m.Timestamp || m.createdAt || m.Created;
+        const ts = rawTs ? new Date(rawTs).getTime() : NaN;
+
+        attemptedOutboundCbrs.add(cbr10);
+        if (!isNaN(ts)) {
+          if (!attemptedTimestamps.has(cbr10))
+            attemptedTimestamps.set(cbr10, []);
+          attemptedTimestamps.get(cbr10).push(ts);
+        }
+
+        // Strict filter: ONLY count outbound messages that actually Delivered
+        const statusLower = String(m.status || m.Status || "")
+          .trim()
+          .toLowerCase();
+        if (statusLower !== "delivered") continue;
+
+        outboundCounts.set(cbr10, (outboundCounts.get(cbr10) || 0) + 1);
+
+        if (!isNaN(ts)) {
+          const prev = lastOutboundMs.get(cbr10) || 0;
+          if (ts > prev) lastOutboundMs.set(cbr10, ts);
+        }
+      }
+    }
+
+    // Same-session guard: hold newly blasted CBRs only until their row syncs into State.smsHistory
+    for (let i = 0; i < this._sessionOutbound.length; i++) {
+      const entry = this._sessionOutbound[i];
+      const existingList = attemptedTimestamps.get(entry.cbr10) || [];
+      const alreadySynced = existingList.some(
+        (ts) => Math.abs(ts - entry.ts) < 60000,
+      );
+      if (!alreadySynced) {
+        outboundCounts.set(
+          entry.cbr10,
+          (outboundCounts.get(entry.cbr10) || 0) + 1,
+        );
+        const prev = lastOutboundMs.get(entry.cbr10) || 0;
+        if (entry.ts > prev) lastOutboundMs.set(entry.cbr10, entry.ts);
+      }
+    }
+
+    this._smsIndexCache = {
+      key: cacheKey,
+      inboundCbrs,
+      outboundCounts,
+      lastOutboundMs,
+      attemptedOutboundCbrs,
+    };
+    return this._smsIndexCache;
+  },
+
+  hasLeadReplied(lead, smsIndex = null) {
+    const cbr10 = this.getLeadCbr(lead);
+    if (!cbr10) return false;
+    const idx = smsIndex || this.getSmsIndex();
+    return idx.inboundCbrs.has(cbr10);
+  },
+
+  // 5. Wave Detection via Delivered CBR Outbound History (+ legacy SMSContacted fallback)
+  getSmsTouchCount(lead, smsIndex = null) {
+    const cbr10 = this.getLeadCbr(lead);
+    const idx = smsIndex || this.getSmsIndex();
+    const deliveredOutbound = cbr10 ? idx.outboundCounts.get(cbr10) || 0 : 0;
+
+    // If State.smsHistory already has outbound records for this CBR, trust the exact Delivered count
+    // so Pending/Failed attempts never get counted via SMSContacted
+    if (cbr10 && idx.attemptedOutboundCbrs.has(cbr10)) {
+      return deliveredOutbound;
+    }
+
+    const hasFlag =
+      lead.SMSContacted === true ||
+      lead.smsContacted === true ||
+      lead.SMSContacted === "Yes" ||
+      lead.SMSContacted === "true";
+
+    return Math.max(deliveredOutbound, hasFlag ? 1 : 0);
+  },
+
+  getLeadWave(lead, smsIndex = null) {
+    const count = this.getSmsTouchCount(lead, smsIndex);
+    if (count === 0) return "New";
+    if (count === 1) return "SMS Contacted";
+    if (count === 2) return "SMS Contacted 2";
+    return "SMS Contacted 3";
+  },
+
+  getNextWaveLabel(currentWave) {
+    if (currentWave === "SMS Contacted") return "Round 2 (SMS Contacted 2)";
+    if (currentWave === "SMS Contacted 2")
+      return "Round 3 (SMS Contacted 3 - Final)";
+    return "Round 1 (SMS Contacted)";
+  },
+
+  // 6. Cooldown Shield (Uses latest Delivered timestamp; falls back to SMSLastContacted only for legacy leads)
+  isInSmsCooldown(lead, smsIndex = null) {
+    const cooldownHours = Config?.autoBlastCooldownHours ?? 48;
+    if (cooldownHours <= 0) return false;
+
+    const cbr10 = this.getLeadCbr(lead);
+    const idx = smsIndex || this.getSmsIndex();
+    const deliveredTs = cbr10 ? idx.lastOutboundMs.get(cbr10) || 0 : 0;
+
+    let lastTouchMs = deliveredTs;
+    if (!lastTouchMs && !(cbr10 && idx.attemptedOutboundCbrs.has(cbr10))) {
+      lastTouchMs = lead.SMSLastContacted
+        ? new Date(lead.SMSLastContacted).getTime()
+        : NaN;
+    }
+
+    if (isNaN(lastTouchMs) || lastTouchMs <= 0) return false;
+    return (Date.now() - lastTouchMs) / 3600000 < cooldownHours;
+  },
+
+  getUserContext() {
+    const user = State.currentUser;
+    const userName = ((user && user.name) || "").toLowerCase().trim();
+    const userEmail = ((user && user.email) || "").toLowerCase().trim();
+    const contractor = (State.contractors || []).find(
+      (c) =>
+        (c.email || "").toLowerCase().trim() === userEmail ||
+        (c.name || "").toLowerCase().trim() === userName,
+    );
+    const agentName = contractor
+      ? contractor.name.toLowerCase().trim()
+      : userName;
+    return { userName, userEmail, agentName };
+  },
+
+  // Shared Eligibility Check (CBR-only + TCPA / Active Conversation / Terminal Shields)
+  isBaseEligible(l, { agentFilter, userCtx, terminalSet, smsIndex }) {
+    if (!l || !l.id) return false;
+
+    // Must have a valid 10-digit CBR (strictly CBR only)
+    if (!this.getLeadCbr(l)) return false;
+
+    // TCPA, VIP, and active conversation shields
+    if (l.SMSOptOut === true || l.smsOptOut === true) return false;
+    if (l.verifiedYes === true) return false;
+    if (l.SMSUnread === true || l.smsUnread === true) return false;
+
+    // Never automate terminal, Yes, or Pending Order leads
+    const statusLower = String(l.status || "")
+      .toLowerCase()
+      .trim();
+    if (
+      terminalSet.has(statusLower) ||
+      statusLower === "yes" ||
+      statusLower === "pending order"
+    ) {
+      return false;
+    }
+
+    // Never automate a CBR that has already replied inbound
+    if (this.hasLeadReplied(l, smsIndex)) return false;
+
+    // Agent filter
+    if (agentFilter === "me") {
+      const assigned = (l.assignedTo || "").toLowerCase().trim();
+      if (
+        !assigned ||
+        (assigned !== userCtx.agentName &&
+          assigned !== userCtx.userName &&
+          assigned !== userCtx.userEmail)
+      ) {
+        return false;
+      }
+    }
+
+    return true;
+  },
+
+  // Shared counts for the 3-step bar (matches filterAudience 1:1)
+  getStepCounts() {
+    const counts = {
+      New: 0,
+      "SMS Contacted": 0,
+      "SMS Contacted 2": 0,
+      coolingDown: 0,
+    };
+
+    const agentFilter =
+      (document.getElementById("auto-filter-agent") || {}).value || "me";
+    const userCtx = this.getUserContext();
+    const smsIndex = this.getSmsIndex();
+    const terminalSet = new Set(
+      (Config.terminalStatuses || []).map((s) =>
+        String(s).toLowerCase().trim(),
+      ),
+    );
+
+    const leads = State.leads || [];
+    for (let i = 0; i < leads.length; i++) {
+      const l = leads[i];
+      if (
+        !this.isBaseEligible(l, {
+          agentFilter,
+          userCtx,
+          terminalSet,
+          smsIndex,
+        })
+      ) {
+        continue;
+      }
+
+      const wave = this.getLeadWave(l, smsIndex);
+      if (wave === "SMS Contacted 3") continue;
+
+      if (wave === "New") {
+        counts.New++;
+      } else if (this.isInSmsCooldown(l, smsIndex)) {
+        counts.coolingDown++;
+      } else {
+        counts[wave]++;
+      }
+    }
+
+    return counts;
+  },
+
+  // 7. Save Custom Edits to localStorage
   saveCurrentTemplate() {
-    // 🚀 SECURITY WALL
     if (typeof isContractorUser === "function" && isContractorUser()) {
       if (typeof UI !== "undefined" && UI.showToast) {
         UI.showToast("Contractors cannot edit master templates.", "error");
@@ -5034,9 +5480,8 @@ const Automation = {
     this.updatePreview();
   },
 
-  // 5. One-Click Merge Tag Inserter
+  // 8. One-Click Merge Tag Inserter
   insertTag(tag) {
-    // 🚀 SECURITY WALL
     if (typeof isContractorUser === "function" && isContractorUser()) return;
 
     const textarea = document.getElementById("auto-template-body");
@@ -5053,147 +5498,223 @@ const Automation = {
     this.updatePreview();
   },
 
-  // 6. Audience Filter & TCPA/Opt-Out Shield
+  // 9. Audience Filter (CBR-Only + 3-Wave Stepper + Cooldown + No-Reply Shield)
   filterAudience() {
     const isContractor =
       typeof isContractorUser === "function" && isContractorUser();
-
-    // 🚀 CONTRACTOR STATUS LOCK: Always evaluate as "New"
-    const statusFilter = isContractor
-      ? "New"
-      : (document.getElementById("auto-filter-status") || {}).value || "all";
-
+    const activeWave = isContractor ? "New" : this.currentWave || "New";
     const agentFilter =
       (document.getElementById("auto-filter-agent") || {}).value || "me";
 
-    const user = State.currentUser;
-    const userName = ((user && user.name) || "").toLowerCase().trim();
-    const userEmail = ((user && user.email) || "").toLowerCase().trim();
-
-    const contractor = (State.contractors || []).find(
-      (c) =>
-        (c.email || "").toLowerCase().trim() === userEmail ||
-        (c.name || "").toLowerCase().trim() === userName,
+    const userCtx = this.getUserContext();
+    const smsIndex = this.getSmsIndex();
+    const terminalSet = new Set(
+      (Config.terminalStatuses || []).map((s) =>
+        String(s).toLowerCase().trim(),
+      ),
     );
-    const agentName = contractor
-      ? contractor.name.toLowerCase().trim()
-      : userName;
 
-    // 🚀 SESSION MEMORY: Keep track of leads we just blasted
-    window._blastedSessionLeads = window._blastedSessionLeads || new Set();
-
-    let hiddenByFlag = 0;
-    let hiddenByUnread = 0;
-
-    // Filter leads safely
     const eligibleLeads = (State.leads || []).filter((l) => {
-      // 🛑 TCPA CIRCUIT BREAKER: Never include opted-out contacts
-      if (l.SMSOptOut === true || l.smsOptOut === true) return false;
-
-      // 🛑 THE VIP SHIELD: Never let automation touch a lead that is actively being worked!
-      if (l.verifiedYes === true) return false;
-
-      // 🛑 THE ACTIVE CONVERSATION SHIELD
-      if (l.SMSUnread === true || l.smsUnread === true) {
-        hiddenByUnread++;
-        return false;
-      }
-
-      // 🚀 THE UNIVERSAL FILTER: Globally hide leads that have been SMS Contacted
-      // (Checks all possible boolean/string variations that SharePoint might spit out)
       if (
-        l.SMSContacted === true ||
-        l.smsContacted === true ||
-        l.SMSContacted === "Yes" ||
-        l.SMSContacted === "true"
+        !this.isBaseEligible(l, {
+          agentFilter,
+          userCtx,
+          terminalSet,
+          smsIndex,
+        })
       ) {
-        hiddenByFlag++;
         return false;
       }
 
-      // 🚀 THE POLTERGEIST SHIELD: Block leads we just blasted this session
-      if (window._blastedSessionLeads.has(l.id)) {
-        hiddenByFlag++;
+      const wave = this.getLeadWave(l, smsIndex);
+      if (wave !== activeWave) return false;
+
+      // Enforce cooldown on Round 2 & Round 3
+      if (wave !== "New" && this.isInSmsCooldown(l, smsIndex)) {
         return false;
-      }
-
-      // Must have a valid phone number (Phone or CBR)
-      const rawPhone = l.phone || l.cbr || l.CBR || "";
-      const cleanPhone = String(rawPhone).replace(/\D/g, "");
-      if (cleanPhone.length < 10) return false;
-
-      // Ignore terminal statuses
-      if (Config.terminalStatuses && Config.terminalStatuses.includes(l.status))
-        return false;
-
-      // Status Match
-      if (statusFilter !== "all" && l.status !== statusFilter) return false;
-
-      // Agent Match
-      if (agentFilter === "me") {
-        const assigned = (l.assignedTo || "").toLowerCase().trim();
-        return (
-          assigned &&
-          (assigned === agentName ||
-            assigned === userName ||
-            assigned === userEmail)
-        );
       }
 
       return true;
     });
 
-    console.log(
-      `🤖 Automation Filter: Hid ${hiddenByFlag} previously blasted leads, and ${hiddenByUnread} active conversations.`,
-    );
+    this.filteredLeads = eligibleLeads;
+    this.currentPage = 1;
+    this.selectedRecipients.clear();
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
 
-    this.renderAudienceTable(eligibleLeads);
+    if (typeof this.refreshWaveUI === "function") {
+      this.refreshWaveUI();
+    }
   },
-  // 7. Render Recipient Table
-  renderAudienceTable(leads) {
+
+  // 10. Paginated Table Renderer (50 DOM rows per page)
+  renderAudiencePage() {
     const tbody = document.getElementById("auto-recipient-tbody");
     const selectAllCb = document.getElementById("auto-select-all");
     if (!tbody) return;
 
-    if (selectAllCb) selectAllCb.checked = false;
-    this.selectedRecipients.clear();
-    this.updateSelectionBadge();
+    const total = this.filteredLeads.length;
+    const totalPages = Math.max(1, Math.ceil(total / this.pageSize));
+    if (this.currentPage > totalPages) this.currentPage = totalPages;
+    if (this.currentPage < 1) this.currentPage = 1;
 
-    if (!leads.length) {
-      tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No eligible recipients found matching filters.</td></tr>`;
+    const startIdx = (this.currentPage - 1) * this.pageSize;
+    const pageLeads = this.filteredLeads.slice(
+      startIdx,
+      startIdx + this.pageSize,
+    );
+
+    const pageIndicator = document.getElementById("auto-page-indicator");
+    const prevBtn = document.getElementById("auto-prev-page");
+    const nextBtn = document.getElementById("auto-next-page");
+    const summaryEl = document.getElementById("auto-eligible-summary");
+    const qtyInput = document.getElementById("auto-qty-input");
+
+    if (pageIndicator) {
+      pageIndicator.textContent = `Pg ${this.currentPage} / ${totalPages}`;
+    }
+    if (prevBtn) {
+      prevBtn.disabled = this.currentPage === 1;
+      prevBtn.style.opacity = this.currentPage === 1 ? "0.4" : "1";
+    }
+    if (nextBtn) {
+      nextBtn.disabled = this.currentPage === totalPages;
+      nextBtn.style.opacity = this.currentPage === totalPages ? "0.4" : "1";
+    }
+    if (summaryEl) {
+      const showStart = total === 0 ? 0 : startIdx + 1;
+      const showEnd = Math.min(startIdx + this.pageSize, total);
+      summaryEl.textContent = `Showing ${showStart.toLocaleString()}-${showEnd.toLocaleString()} of ${total.toLocaleString()} eligible`;
+    }
+    if (qtyInput) {
+      qtyInput.max = total;
+    }
+
+    if (!pageLeads.length) {
+      if (selectAllCb) selectAllCb.checked = false;
+      tbody.innerHTML = `<tr><td colspan="4" class="empty-state">No eligible CBR recipients found for this wave.</td></tr>`;
       this.updatePreview();
       return;
     }
 
-    tbody.innerHTML = leads
+    const smsIndex = this.getSmsIndex();
+
+    tbody.innerHTML = pageLeads
       .map((lead) => {
-        const phone = lead.phone || lead.cbr || lead.CBR || "—";
-        const statusCls = `status-${(lead.status || "")
+        const idStr = String(lead.id);
+        const isChecked = this.selectedRecipients.has(idStr);
+        const cbrDisplay = lead.cbr || lead.CBR || "—";
+        const wave = this.getLeadWave(lead, smsIndex);
+        const waveCls = `status-${wave
           .toLowerCase()
           .replace(/\s+/g, "-")
           .replace(/[^a-z0-9-]/g, "")}`;
 
         return `
-        <tr class="lead-row" onclick="Automation.toggleRowClick('${lead.id}')" style="cursor: pointer;">
+        <tr class="lead-row" onclick="Automation.toggleRowClick('${idStr}')" style="cursor: pointer;">
           <td style="text-align: center;" onclick="event.stopPropagation()">
-            <input type="checkbox" class="lead-cb auto-recipient-cb" data-id="${lead.id}" onchange="Automation.toggleRecipient('${lead.id}', this.checked)">
+            <input type="checkbox" class="lead-cb auto-recipient-cb" data-id="${idStr}" ${isChecked ? "checked" : ""} onchange="Automation.toggleRecipient('${idStr}', this.checked)">
           </td>
           <td><strong style="color: var(--text-1);">${escHtml(lead.name || "Unknown")}</strong></td>
-          <td class="td-mono">${escHtml(phone)}</td>
-          <td><span class="status-badge ${statusCls}">${escHtml(lead.status || "New")}</span></td>
+          <td class="td-mono">${escHtml(cbrDisplay)}</td>
+          <td><span class="status-badge ${waveCls}">${escHtml(wave)}</span></td>
         </tr>`;
       })
       .join("");
 
+    if (selectAllCb) {
+      selectAllCb.checked =
+        pageLeads.length > 0 &&
+        pageLeads.every((l) => this.selectedRecipients.has(String(l.id)));
+    }
+
     this.updatePreview();
   },
 
-  // 8. Selection Handlers
+  changePage(delta) {
+    const totalPages = Math.max(
+      1,
+      Math.ceil(this.filteredLeads.length / this.pageSize),
+    );
+    const next = this.currentPage + delta;
+    if (next >= 1 && next <= totalPages) {
+      this.currentPage = next;
+      this.renderAudiencePage();
+    }
+  },
+
+  // 11. Quantity Quick-Selector (Selects first N eligible leads across all pages)
+  selectByQuantity(silent = false) {
+    const qtyInput = document.getElementById("auto-qty-input");
+    const requested = qtyInput ? parseInt(qtyInput.value, 10) : 0;
+
+    if (!requested || requested <= 0) {
+      if (!silent && typeof UI !== "undefined" && UI.showToast) {
+        UI.showToast("Enter a valid quantity greater than 0.", "warning");
+      }
+      return 0;
+    }
+
+    const available = this.filteredLeads.length;
+    if (available === 0) {
+      if (!silent && typeof UI !== "undefined" && UI.showToast) {
+        UI.showToast("No eligible leads available to select.", "warning");
+      }
+      return 0;
+    }
+
+    let finalQty = Math.min(requested, available);
+
+    if (typeof isContractorUser === "function" && isContractorUser()) {
+      const alreadyToday =
+        typeof getMyContactsToday === "function" ? getMyContactsToday() : 0;
+      const remainingAllowed = Math.max(0, 500 - alreadyToday);
+      if (finalQty > remainingAllowed) {
+        finalQty = remainingAllowed;
+      }
+    }
+
+    this.selectedRecipients.clear();
+    for (let i = 0; i < finalQty; i++) {
+      this.selectedRecipients.add(String(this.filteredLeads[i].id));
+    }
+
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
+
+    if (!silent && typeof UI !== "undefined" && UI.showToast) {
+      if (requested > available) {
+        UI.showToast(
+          `Selected all ${finalQty.toLocaleString()} available leads.`,
+          "info",
+        );
+      } else {
+        UI.showToast(
+          `Selected first ${finalQty.toLocaleString()} leads for blast.`,
+          "success",
+        );
+      }
+    }
+
+    return finalQty;
+  },
+
+  clearSelection() {
+    this.selectedRecipients.clear();
+    const qtyInput = document.getElementById("auto-qty-input");
+    if (qtyInput) qtyInput.value = "";
+    this.updateSelectionBadge();
+    this.renderAudiencePage();
+  },
+
+  // 12. Selection Handlers
   toggleRecipient(id, checked) {
+    const idStr = String(id);
     if (checked) {
-      this.selectedRecipients.add(id);
+      this.selectedRecipients.add(idStr);
     } else {
-      this.selectedRecipients.delete(id);
+      this.selectedRecipients.delete(idStr);
     }
     this.updateSelectionBadge();
     this.updatePreview();
@@ -5206,11 +5727,12 @@ const Automation = {
     this.toggleRecipient(id, cb.checked);
   },
 
+  // Header checkbox toggles ONLY the current visible page (50 leads)
   toggleSelectAll(checked) {
     const checkboxes = document.querySelectorAll(".auto-recipient-cb");
     checkboxes.forEach((cb) => {
       cb.checked = checked;
-      const id = cb.getAttribute("data-id");
+      const id = String(cb.getAttribute("data-id"));
       if (checked) {
         this.selectedRecipients.add(id);
       } else {
@@ -5224,12 +5746,11 @@ const Automation = {
   updateSelectionBadge() {
     const countEl = document.getElementById("auto-selected-count");
     if (countEl) {
-      const size = this.selectedRecipients.size;
-      countEl.textContent = `${size} Selected`;
+      countEl.textContent = `${this.selectedRecipients.size.toLocaleString()} Selected`;
     }
   },
 
-  // 9. Live Personalization Preview & Character Counter
+  // 13. Live Personalization Preview & Character Counter
   updatePreview() {
     const textarea = document.getElementById("auto-template-body");
     const previewEl = document.getElementById("auto-message-preview");
@@ -5247,58 +5768,77 @@ const Automation = {
     }
 
     const firstId = Array.from(this.selectedRecipients)[0];
-    const sampleLead = (State.leads || []).find((l) => l.id === firstId) || {
-      name: "Michael McAlpine",
-      firstName: "Michael",
-      lastName: "McAlpine",
-      btn: "727-555-0199",
-      BTN: "727-555-0199",
-    };
+    const sampleLead = (firstId &&
+      (State.leads || []).find((l) => String(l.id) === String(firstId))) ||
+      this.filteredLeads[0] || {
+        name: "Michael McAlpine",
+        firstName: "Michael",
+        lastName: "McAlpine",
+        btn: "727-555-0199",
+        BTN: "727-555-0199",
+        cbr: "7275550199",
+      };
 
     const agentFirstName =
       State.currentUser && State.currentUser.name
         ? State.currentUser.name.trim().split(/\s+/)[0]
-        : "Your Verizon Rep";
+        : "Your Frontier Rep";
 
     const personalized = rawText
       .replace(
-        /{FirstName}/g,
+        /{FirstName}/gi,
         sampleLead.firstName ||
           (sampleLead.name ? sampleLead.name.split(" ")[0] : "there"),
       )
-      .replace(/{LastName}/g, sampleLead.lastName || "")
+      .replace(/{LastName}/gi, sampleLead.lastName || "")
       .replace(
-        /{BTN}/g,
-        sampleLead.btn || sampleLead.BTN || sampleLead.phone || "your account",
+        /{BTN}/gi,
+        sampleLead.btn ||
+          sampleLead.BTN ||
+          sampleLead.cbr ||
+          sampleLead.CBR ||
+          "your account",
       )
-      .replace(/{AgentName}/g, agentFirstName);
+      .replace(/{AgentName}/gi, agentFirstName);
 
     previewEl.textContent =
       personalized || "Type a template to generate preview...";
   },
 
-  // 10. Mass Blast Launcher with Sequential 1.5s A2P 10DLC Throttling & Background Support
+  // 14. Mass Blast Launcher (CBR-Only, Multi-Round via Delivered SMS History + SMSContacted Flag)
   async launchMassBlast() {
     if (this.isBlastRunning) {
-      if (typeof UI !== "undefined" && UI.showToast)
+      if (typeof UI !== "undefined" && UI.showToast) {
         UI.showToast(
           "A campaign is already running in the background!",
           "warning",
         );
+      }
       return;
+    }
+
+    // Auto-select if user typed a quantity and clicked Launch directly
+    if (this.selectedRecipients.size === 0) {
+      const qtyVal = parseInt(
+        (document.getElementById("auto-qty-input") || {}).value,
+        10,
+      );
+      if (qtyVal > 0) {
+        this.selectByQuantity(true);
+      }
     }
 
     const selectedIds = Array.from(this.selectedRecipients);
     if (!selectedIds.length) {
       if (typeof UI !== "undefined" && UI.showToast)
         return UI.showToast(
-          "Please check at least one recipient first.",
+          "Enter a quantity or check at least one recipient first.",
           "warning",
         );
-      return alert("Please check at least one recipient first.");
+      return alert("Enter a quantity or check at least one recipient first.");
     }
 
-    // 🚀 THE CONTRACTOR DAILY LIMIT
+    // Contractor Daily Limit (500)
     if (typeof isContractorUser === "function" && isContractorUser()) {
       const dailyLimit = 500;
       const alreadyTextedToday =
@@ -5325,7 +5865,7 @@ const Automation = {
           );
         }
         return alert(
-          `You are trying to blast ${selectedIds.length} leads, but you only have ${remainingAllowed} texts left in your daily limit. Please uncheck some leads.`,
+          `You are trying to blast ${selectedIds.length} leads, but you only have ${remainingAllowed} texts left in your daily limit. Please lower your quantity.`,
         );
       }
     }
@@ -5338,9 +5878,29 @@ const Automation = {
       return alert("Template copy cannot be empty.");
     }
 
+    const leadMap = new Map();
+    for (const l of State.leads || []) {
+      leadMap.set(String(l.id), l);
+    }
+
+    const smsIndex = this.getSmsIndex();
+    const waveCounts = {};
+    selectedIds.forEach((id) => {
+      const lead = leadMap.get(String(id));
+      if (!lead || !this.getLeadCbr(lead)) return;
+      const currentWave = this.getLeadWave(lead, smsIndex);
+      if (currentWave === "SMS Contacted 3") return;
+      const nextLabel = this.getNextWaveLabel(currentWave);
+      waveCounts[nextLabel] = (waveCounts[nextLabel] || 0) + 1;
+    });
+
+    const waveSummary = Object.entries(waveCounts)
+      .map(([lbl, cnt]) => `• ${cnt.toLocaleString()} -> ${lbl}`)
+      .join("\n");
+
     if (
       !confirm(
-        `Launch SMS campaign to ${selectedIds.length} recipient(s)?\n\nMessages will send sequentially at 1.5-second intervals to adhere to carrier pacing.\n\nLeads will automatically be tagged as SMS Contacted.`,
+        `Launch SMS campaign to ${selectedIds.length.toLocaleString()} CBR recipient(s)?\n\nMessages send sequentially at 1.5-second intervals for A2P 10DLC pacing.\nLead Status will NOT be overwritten.\n\nWave progression:\n${waveSummary}`,
       )
     ) {
       return;
@@ -5353,23 +5913,27 @@ const Automation = {
 
     if (typeof UI !== "undefined" && UI.showToast) {
       UI.showToast(
-        `Campaign initiated for ${total} leads. You can safely navigate away.`,
+        `Campaign initiated for ${total.toLocaleString()} leads. You can safely navigate away.`,
         "info",
       );
     }
 
     for (let i = 0; i < total; i++) {
-      const id = selectedIds[i];
-      const lead = (State.leads || []).find((l) => l.id === id);
+      const lead = leadMap.get(String(selectedIds[i]));
+      const cbrToSend = this.getLeadCbr(lead);
+      const currentWave = lead ? this.getLeadWave(lead, smsIndex) : null;
 
-      if (!lead || lead.SMSOptOut === true || lead.smsOptOut === true) {
-        failCount++;
-        continue;
-      }
-
-      const rawPhone = lead.phone || lead.cbr || lead.CBR || "";
-      const cleanPhone = String(rawPhone).replace(/\D/g, "");
-      if (cleanPhone.length < 10) {
+      if (
+        !lead ||
+        !cbrToSend ||
+        lead.SMSOptOut === true ||
+        lead.smsOptOut === true ||
+        lead.verifiedYes === true ||
+        lead.SMSUnread === true ||
+        lead.smsUnread === true ||
+        currentWave === "SMS Contacted 3" ||
+        this.hasLeadReplied(lead, smsIndex)
+      ) {
         failCount++;
         continue;
       }
@@ -5377,24 +5941,25 @@ const Automation = {
       const agentFirstName =
         State.currentUser && State.currentUser.name
           ? State.currentUser.name.trim().split(/\s+/)[0]
-          : "Your Verizon Rep";
+          : "Your Frontier Rep";
 
-      const personalizedBody = SMS.sanitizeForGSM7(
-        templateText
-          .replace(
-            /{FirstName}/g,
-            lead.firstName || (lead.name ? lead.name.split(" ")[0] : "there"),
-          )
-          .replace(/{LastName}/g, lead.lastName || "")
-          .replace(
-            /{BTN}/g,
-            lead.btn || lead.BTN || lead.phone || "your account",
-          )
-          .replace(/{AgentName}/g, agentFirstName),
-      );
+      const rawBody = templateText
+        .replace(
+          /{FirstName}/gi,
+          lead.firstName || (lead.name ? lead.name.split(" ")[0] : "there"),
+        )
+        .replace(/{LastName}/gi, lead.lastName || "")
+        .replace(/{BTN}/gi, lead.btn || lead.BTN || cbrToSend || "your account")
+        .replace(/{AgentName}/gi, agentFirstName);
+
+      const personalizedBody =
+        typeof SMS !== "undefined" && SMS.sanitizeForGSM7
+          ? SMS.sanitizeForGSM7(rawBody)
+          : rawBody;
 
       const activeLaunchBtn = document.getElementById("btn-launch-campaign");
       if (activeLaunchBtn) {
+        activeLaunchBtn.disabled = true;
         activeLaunchBtn.innerHTML = `<span>SENDING (${i + 1}/${total})...</span>`;
       } else if ((i + 1) % 10 === 0) {
         if (typeof UI !== "undefined" && UI.showToast) {
@@ -5406,16 +5971,35 @@ const Automation = {
       }
 
       try {
-        const cbrToSend = cleanPhone.slice(-10);
+        const nowMs = Date.now();
+        const nowIso = new Date(nowMs).toISOString();
+        const nextWaveLabel = this.getNextWaveLabel(currentWave);
+        const histLenBefore = Array.isArray(State?.smsHistory)
+          ? State.smsHistory.length
+          : 0;
+
         await Graph.sendTextMessage(cbrToSend, personalizedBody);
 
-        // 🚀 NEW: Update SMSContacted flag
-        await Graph.updateLead(lead.id, { SMSContacted: true });
-        lead.SMSContacted = true;
+        // Stamp SMSContacted + SMSLastContacted only (leaves Status untouched)
+        await Graph.updateLead(lead.id, {
+          SMSContacted: true,
+          SMSLastContacted: nowIso,
+        });
 
-        // 🚀 SESSION MEMORY: Mark as blasted so it instantly vanishes from the UI
-        window._blastedSessionLeads = window._blastedSessionLeads || new Set();
-        window._blastedSessionLeads.add(lead.id);
+        lead.SMSContacted = true;
+        lead.SMSLastContacted = nowIso;
+
+        // Track locally in case Graph.sendTextMessage does not push to State.smsHistory
+        const histLenAfter = Array.isArray(State?.smsHistory)
+          ? State.smsHistory.length
+          : 0;
+        if (histLenAfter === histLenBefore) {
+          this._sessionOutbound.push({ cbr10: cbrToSend, ts: nowMs });
+        }
+
+        if (typeof LocalDB !== "undefined" && LocalDB.saveItems) {
+          await LocalDB.saveItems("leads", [lead]);
+        }
 
         sentCount++;
 
@@ -5425,7 +6009,7 @@ const Automation = {
             Title: lead.name || "Unknown",
             ActionType: "SMS: Campaign Outbound",
             AgentEmail: (State.currentUser && State.currentUser.email) || "",
-            Notes: `Campaign SMS sent: "${personalizedBody.slice(0, 50)}..." & Tagged as SMS Contacted`,
+            Notes: `Campaign SMS (${nextWaveLabel}): "${personalizedBody.slice(0, 50)}..."`,
           });
         }
       } catch (err) {
@@ -5440,12 +6024,16 @@ const Automation = {
 
     this.isBlastRunning = false;
     this.selectedRecipients.clear();
+    this._smsIndexCache = null;
 
     const finalLaunchBtn = document.getElementById("btn-launch-campaign");
     if (finalLaunchBtn) {
       finalLaunchBtn.disabled = false;
       finalLaunchBtn.innerHTML = "LAUNCH CAMPAIGN BLAST";
     }
+
+    const qtyInput = document.getElementById("auto-qty-input");
+    if (qtyInput) qtyInput.value = "";
 
     if (document.getElementById("auto-recipient-tbody")) {
       this.filterAudience();
@@ -5457,17 +6045,20 @@ const Automation = {
           `✅ Broadcast finished: ${sentCount} sent, ${failCount} skipped/failed.`,
           "success",
         );
-      } else
+      } else {
         alert(
           `✅ Broadcast finished: ${sentCount} sent, ${failCount} skipped/failed.`,
         );
+      }
     } else {
       if (typeof UI !== "undefined" && UI.showToast) {
         UI.showToast(
           "⚠️ All campaign messages failed to send or were skipped.",
           "error",
         );
-      } else alert("⚠️ All campaign messages failed to send or were skipped.");
+      } else {
+        alert("⚠️ All campaign messages failed to send or were skipped.");
+      }
     }
   },
 
