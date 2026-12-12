@@ -747,6 +747,10 @@ const Graph = (() => {
         f.Lead_x0020_Type || f.Type || f.Item_x0020_Type || f.LeadType || "",
       currentMRC:
         f.MonthlyRecurringCharge_x0028_MRC || f.CurrentMRC || f.MRC || "",
+      currentProducts: f.CurrentProducts || "",
+      CurrentProducts: f.CurrentProducts || "",
+      autoPay: f.AutoPay || "",
+      AutoPay: f.AutoPay || "",
 
       // 🚀 NEW VERIZON FIELDS
       currentProvider: f.CurrentProvider || "",
