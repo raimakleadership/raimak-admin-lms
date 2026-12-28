@@ -8,6 +8,7 @@ const savedSmsSyncDate = localStorage.getItem("RaimakAdminSMSLastSyncDate");
 
 const State = {
   leads: [],
+  otherLeads: [],
   contractors: [],
   activityLog: [],
   todaySales: [],
@@ -26,6 +27,8 @@ const State = {
   // 🚀 THE NEW TIME-BASED TRACKER
   lastSyncDate: savedSyncDate || null,
   lastSmsSyncDate: savedSmsSyncDate || null,
+  lastOtherLeadsSyncDate:
+    localStorage.getItem("RaimakAdminOtherLeadsLastSyncDate") || null,
 };
 
 // ============================================================
@@ -900,7 +903,7 @@ function navigate(view) {
       renderLeads();
       break;
     case "myleads":
-      renderMyLeads();
+      openMyLeadsSynced();
       break;
     case "callbacks":
       renderCallBacks();
@@ -1886,6 +1889,29 @@ function getStatusDot(status) {
   return `<span style="display:inline-block;width:10px;height:10px;border-radius:50%;background:${color};box-shadow:0 0 6px ${color};flex-shrink:0;margin-right:6px"></span>`;
 }
 
+async function openMyLeadsSynced(tab = window._currentMyLeadsTab) {
+  // Fast path: already synced within the 3-minute TTL
+  if (!Graph.needsOtherLeadsSync()) {
+    renderMyLeads(tab);
+    return;
+  }
+
+  setLoading(true, "Syncing Regular LMS DNC & cool-off data...");
+
+  // Let the browser paint the overlay before IndexedDB/Graph work kicks off
+  await new Promise((resolve) => requestAnimationFrame(resolve));
+
+  try {
+    await Graph.ensureOtherLeadsFresh();
+  } finally {
+    setLoading(false);
+  }
+
+  if (State.currentView === "myleads") {
+    renderMyLeads(tab);
+  }
+}
+
 let _leadSaved = false;
 let _currentFeedIndex = 0;
 window._currentMyLeadsTab = window._currentMyLeadsTab || null;
@@ -1901,6 +1927,8 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
   }
 
   const userIsAdmin = typeof isAdmin === "function" && isAdmin();
+  const isAgentViewMode = userIsAdmin && window._adminAgentViewMode === true;
+  const showAdminView = userIsAdmin && !isAgentViewMode;
 
   if (typeof _leadSaved === "undefined") window._leadSaved = false;
 
@@ -2008,13 +2036,16 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
     if (Config.terminalStatuses && Config.terminalStatuses.includes(l.status))
       return false;
 
+    const cross = Graph.getCrossLeadState(l);
+    if (cross.isDnc || cross.isClosedElsewhere) return false;
+
     // Hard-block 3rd Contact leads from non-admin agent queues (waiting to be recycled or closed)
     const normalizedStatus = String(l.status || "")
       .toLowerCase()
       .replace(/\s+/g, " ")
       .trim();
     if (
-      !userIsAdmin &&
+      !showAdminView &&
       (normalizedStatus === "3rd contact" ||
         normalizedStatus === "third contact")
     )
@@ -2050,7 +2081,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
 
     // 🔧 FIX: Never let SMSUnread bypass cool-off/callbacks on TT Leads or for non-admins
     const hasUnread =
-      userIsAdmin && !isTT && (l.SMSUnread === true || l.smsUnread === true);
+      showAdminView && !isTT && (l.SMSUnread === true || l.smsUnread === true);
 
     if (waitingForDate && !hasUnread) return false;
     if (!isDueCallback && !hasUnread && Graph.isInCoolOff(l)) return false;
@@ -2112,7 +2143,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
     const isCallbackDue =
       l.callbackAt && new Date(l.callbackAt).getTime() <= fiveMinsFromNow;
     const isUnread =
-      userIsAdmin && !isTT && (l.SMSUnread === true || l.smsUnread === true);
+      showAdminView && !isTT && (l.SMSUnread === true || l.smsUnread === true);
     const isSmsContacted =
       !isTT &&
       (l.SMSContacted === true ||
@@ -2215,7 +2246,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
       const fIsTT = fType === "TT Leads";
       const fIsNRType = fType.toLowerCase() === "no reply lead";
 
-      if (!userIsAdmin) {
+      if (!showAdminView) {
         tab = fIsTT ? "tt_leads" : "nr_leads";
       } else {
         const fSmsContacted =
@@ -2255,7 +2286,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
       window._currentMyLeadsTab = tab;
     }
   } else {
-    if (userIsAdmin) {
+    if (showAdminView) {
       if (
         !tab ||
         !["callbacks", "yes", "followup", "noreply", "new"].includes(tab)
@@ -2288,8 +2319,8 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
   const template = document.getElementById("tmpl-my-leads");
   const clone = template.content.cloneNode(true);
 
-  // 🔒 SECURITY SWEEP: Strip SMS console, Texts Today badge, and admin-only UI for non-admins
-  if (!userIsAdmin) {
+  // 🔒 SECURITY SWEEP: Strip SMS console, Texts Today badge, and admin-only UI for non-admins (or Agent View preview)
+  if (!showAdminView) {
     clone.querySelectorAll(".admin-only").forEach((el) => el.remove());
     const smsCard = clone.getElementById("sms-console-card");
     if (smsCard) smsCard.remove();
@@ -2307,7 +2338,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
   const tabContainer = newTabAnchor ? newTabAnchor.parentNode : null;
 
   if (tabContainer) {
-    if (!userIsAdmin) {
+    if (!showAdminView) {
       tabContainer.style.display = "flex";
       tabContainer.innerHTML = "";
 
@@ -2398,6 +2429,71 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
   }
 
   // ==========================================
+  // 🎛️ 4.5 ADMIN / AGENT VIEW TOGGLE (ADMINS ONLY, TOP RIGHT)
+  // ==========================================
+  if (userIsAdmin) {
+    const viewToggle = document.createElement("button");
+    viewToggle.id = "myleads-view-mode-toggle";
+    viewToggle.type = "button";
+    viewToggle.title = isAgentViewMode
+      ? "Switch back to Admin 5-Tab View"
+      : "Preview Agent Queue View";
+    viewToggle.style.cssText = `
+      display: inline-flex;
+      align-items: center;
+      gap: 8px;
+      padding: 5px 10px;
+      border-radius: 999px;
+      border: 1px solid ${isAgentViewMode ? "rgba(245, 158, 11, 0.55)" : "rgba(56, 189, 248, 0.4)"};
+      background: ${isAgentViewMode ? "rgba(245, 158, 11, 0.14)" : "rgba(15, 23, 42, 0.8)"};
+      color: #f8fafc;
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 0.3px;
+      cursor: pointer;
+      white-space: nowrap;
+      transition: all 0.2s ease;
+    `;
+    viewToggle.innerHTML = `
+      <span style="color: ${isAgentViewMode ? "#94a3b8" : "#38bdf8"};">Admin</span>
+      <span style="position: relative; display: inline-block; width: 32px; height: 18px; border-radius: 999px; background: ${isAgentViewMode ? "#f59e0b" : "#38bdf8"}; transition: background 0.2s ease;">
+        <span style="position: absolute; top: 2px; left: ${isAgentViewMode ? "16px" : "2px"}; width: 14px; height: 14px; border-radius: 50%; background: #ffffff; box-shadow: 0 1px 3px rgba(0, 0, 0, 0.35); transition: left 0.2s ease;"></span>
+      </span>
+      <span style="color: ${isAgentViewMode ? "#fbbf24" : "#94a3b8"};">Agent</span>
+    `;
+    viewToggle.onclick = () => {
+      window._adminAgentViewMode = !isAgentViewMode;
+      window._currentMyLeadsTab = null;
+      _currentFeedIndex = 0;
+      renderMyLeads();
+    };
+
+    const viewHeader = clone.querySelector(".view-header");
+    if (viewHeader) {
+      const lastChild = viewHeader.lastElementChild;
+      const hasRightSlot =
+        viewHeader.children.length > 1 &&
+        lastChild &&
+        !lastChild.querySelector("#myleads-subtitle");
+
+      if (hasRightSlot) {
+        lastChild.style.display = "flex";
+        lastChild.style.alignItems = "center";
+        lastChild.style.gap = "10px";
+        lastChild.style.flexWrap = "wrap";
+        lastChild.appendChild(viewToggle);
+      } else {
+        viewToggle.style.marginLeft = "auto";
+        viewHeader.appendChild(viewToggle);
+      }
+    } else if (tabContainer) {
+      viewToggle.style.marginLeft = "auto";
+      viewToggle.style.marginBottom = "8px";
+      tabContainer.appendChild(viewToggle);
+    }
+  }
+
+  // ==========================================
   // 🛑 5. EMPTY QUEUE STATE FOR TAB
   // ==========================================
   const subtitleEl = clone.getElementById("myleads-subtitle");
@@ -2408,7 +2504,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
     if (window._clockTimer) clearInterval(window._clockTimer);
 
     if (subtitleEl) {
-      subtitleEl.textContent = userIsAdmin
+      subtitleEl.textContent = showAdminView
         ? `// 0 remaining in this tab`
         : `// 0 leads remaining in ${tab === "tt_leads" ? "CA Trouble List" : "NR Leads"}`;
     }
@@ -2432,7 +2528,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
     }
 
     mainContent.appendChild(clone);
-    if (userIsAdmin && typeof SMS !== "undefined") SMS.loadConversation(null);
+    if (showAdminView && typeof SMS !== "undefined") SMS.loadConversation(null);
     return;
   }
 
@@ -2441,7 +2537,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
   // ==========================================
   const activeLead = myLeads[_currentFeedIndex];
 
-  if (userIsAdmin) {
+  if (showAdminView) {
     const qrContainer = clone.getElementById("sms-quick-reply-container");
 
     if (qrContainer && typeof Config !== "undefined" && Config.smsTemplates) {
@@ -2492,7 +2588,7 @@ function renderMyLeads(tab = window._currentMyLeadsTab) {
 
   mainContent.appendChild(clone);
 
-  if (userIsAdmin && typeof SMS !== "undefined") {
+  if (showAdminView && typeof SMS !== "undefined") {
     SMS.loadConversation(activeLead);
   }
 
@@ -2717,10 +2813,26 @@ function renderLeadFeedCard(myLeads) {
   clone.getElementById("feed-lead-name").textContent = lead.name;
 
   // Cooloff Alert
-  if (isCoolOff) {
-    const alert = clone.getElementById("feed-cooloff-alert");
-    alert.style.display = "block";
-    alert.textContent = `⏱ This lead is in the ${Config.rules.coolOffDays}-day cool-off period — you can still update it if the customer reached out.`;
+  const crossState = Graph.getCrossLeadState(lead);
+  const coolOffAlert = clone.getElementById("feed-cooloff-alert");
+  if (coolOffAlert) {
+    if (crossState.isDnc) {
+      coolOffAlert.style.display = "block";
+      coolOffAlert.style.background = "rgba(239, 68, 68, 0.15)";
+      coolOffAlert.style.color = "#ef4444";
+      coolOffAlert.textContent =
+        "🚫 DO NOT CALL — Marked DNC in Regular LMS or a duplicate record.";
+    } else if (crossState.isClosedElsewhere) {
+      coolOffAlert.style.display = "block";
+      coolOffAlert.textContent =
+        "✅ Already Sold / Has Fiber in Regular LMS — do not re-pitch.";
+    } else if (crossState.inCrossCoolOff) {
+      coolOffAlert.style.display = "block";
+      coolOffAlert.textContent = `⏱ Regular LMS Priority Cool-Off: ${crossState.coolOffReason}.`;
+    } else if (isCoolOff) {
+      coolOffAlert.style.display = "block";
+      coolOffAlert.textContent = `⏱ This lead is in the ${Config.rules.coolOffDays}-day cool-off period — you can still update it if the customer reached out.`;
+    }
   }
 
   // ==========================================
@@ -2972,11 +3084,25 @@ function renderLeadFeedCard(myLeads) {
   }
 
   // Status Buttons
+  // Status Buttons
   const statusContainer = clone.getElementById("feed-status-buttons");
+  const showAdminView =
+    typeof isAdmin === "function" &&
+    isAdmin() &&
+    window._adminAgentViewMode !== true;
+
   const hiddenStatuses = ["New", "TD Non-Reg", "D2D Lead"];
+  if (!showAdminView) {
+    hiddenStatuses.push("Yes");
+  }
 
   Config.leadStatuses
-    .filter((s) => !hiddenStatuses.includes(s))
+    .filter(
+      (s) =>
+        !hiddenStatuses.some(
+          (h) => h.toLowerCase() === String(s || "").toLowerCase(),
+        ),
+    )
     .forEach((s) => {
       const isTDM = s === "TDM" ? " ↩" : "";
       const cls =
@@ -3425,6 +3551,7 @@ async function agentSaveAll(leadId) {
     lead.lastTouchedOn = todayDate;
     lead.LastTouchedOn = todayDate;
     lead.lastContacted = new Date().toISOString();
+    Graph.invalidateCrossIndex();
     lead.callbackAt = callbackISO;
 
     if (mrc) {
@@ -10699,10 +10826,49 @@ async function refreshData() {
   navigate(State.currentView);
 }
 
-function setLoading(on) {
-  State.loading = on;
+function setLoading(on, message = "") {
+  State._loadingCount = Math.max(0, (State._loadingCount || 0) + (on ? 1 : -1));
+  const isLoading = State._loadingCount > 0;
+  State.loading = isLoading;
+
   const o = document.getElementById("loading-overlay");
-  if (o) o.style.display = on ? "flex" : "none";
+  if (!o) return;
+
+  // Hoist once to document.body so #app-shell stacking contexts can never cover it
+  if (o.parentElement !== document.body) {
+    document.body.appendChild(o);
+  }
+
+  // Optional status label underneath .spinner (hidden when no message is passed)
+  let msgEl = o.querySelector("#loading-overlay-msg");
+  if (!msgEl) {
+    msgEl = document.createElement("div");
+    msgEl.id = "loading-overlay-msg";
+    msgEl.style.cssText =
+      "margin-top: 14px; font-size: 13px; font-weight: 600; color: #f8fafc; font-family: var(--font-mono, sans-serif); letter-spacing: 0.3px;";
+    o.appendChild(msgEl);
+  }
+
+  if (isLoading) {
+    if (message) {
+      msgEl.textContent = message;
+      msgEl.style.display = "block";
+    } else if (!msgEl.textContent) {
+      msgEl.style.display = "none";
+    }
+
+    o.style.position = "fixed";
+    o.style.inset = "0";
+    o.style.zIndex = "2147483646";
+    o.style.flexDirection = "column";
+    o.style.alignItems = "center";
+    o.style.justifyContent = "center";
+    o.style.setProperty("display", "flex", "important");
+  } else {
+    msgEl.textContent = "";
+    msgEl.style.display = "none";
+    o.style.setProperty("display", "none", "important");
+  }
 }
 
 function updateBadges() {

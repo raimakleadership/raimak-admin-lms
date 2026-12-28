@@ -17,6 +17,7 @@ const Config = {
       activityLog: "16aad7ef-2df3-441c-820e-f3fdcf2a965b",
       contractorList: "bd5df38a-9cb6-411d-87e8-3e79934213d3",
       leadsList: "9f23db32-6a58-4f19-8659-1edde74da49e",
+      otherLeadsList: "5a01419d-e2c9-4aad-8484-6ed97233f305",
       agentScores: "242d56aa-dfcd-4399-919b-0ce608ec932c",
       agentScoresLedger: "7c6f1604-bd68-4ceb-9f0c-9271faf5e0b8",
       suspensionsList: "d30048fb-8f64-4ed9-9719-6fec2aaca9a9",
@@ -104,6 +105,16 @@ const Config = {
       "a.cooper@raimak.com",
       "c.milland@raimak.com",
     ],
+  },
+
+  crossSync: {
+    enabled: true,
+    otherLeadsSite: "team", // auto-falls back to "leadship" if not on TeamSite
+    syncCooldownMs: 3 * 60 * 1000, // skip Graph if synced within the last 3 minutes
+    crossCoolOffDays: 2, // back off for 2 days after Regular LMS touches a lead
+    respectOtherPendingAndCallbacks: true, // yield if Regular LMS has a Pending Order or active callback
+    dncStatuses: ["Do Not Call", "Do Not Contact", "DNC", "Opt Out"],
+    closedStatuses: ["Sold", "Already has Fiber"],
   },
 
   contractorDomains: ["@buyfibernow.com"],

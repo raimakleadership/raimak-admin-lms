@@ -8,6 +8,539 @@ const Graph = (() => {
   let agentCache = null;
 
   // ============================================================
+  // 🔁 REACTIVE CROSS-LMS ENGINE (Regular LMS Takes Priority)
+  // ============================================================
+  const CrossDB = (() => {
+    const DB_NAME = "RaimakCrossSyncDB";
+    const STORE = "other_leads";
+    let dbPromise = null;
+
+    function open() {
+      if (dbPromise) return dbPromise;
+      dbPromise = new Promise((resolve, reject) => {
+        const req = indexedDB.open(DB_NAME, 1);
+        req.onupgradeneeded = (e) => {
+          const db = e.target.result;
+          if (!db.objectStoreNames.contains(STORE)) {
+            db.createObjectStore(STORE, { keyPath: "id" });
+          }
+        };
+        req.onsuccess = () => resolve(req.result);
+        req.onerror = () => reject(req.error);
+      });
+      return dbPromise;
+    }
+
+    return {
+      async getAll() {
+        try {
+          const db = await open();
+          return await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE, "readonly");
+            const req = tx.objectStore(STORE).getAll();
+            req.onsuccess = () => resolve(req.result || []);
+            req.onerror = () => reject(req.error);
+          });
+        } catch (e) {
+          return [];
+        }
+      },
+      async saveBatch(items) {
+        if (!items || !items.length) return;
+        try {
+          const db = await open();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE, "readwrite");
+            const store = tx.objectStore(STORE);
+            items.forEach((item) => store.put(item));
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (e) {
+          console.warn("[CrossDB] Cache save skipped:", e.message);
+        }
+      },
+      async clear() {
+        try {
+          const db = await open();
+          await new Promise((resolve, reject) => {
+            const tx = db.transaction(STORE, "readwrite");
+            tx.objectStore(STORE).clear();
+            tx.oncomplete = () => resolve();
+            tx.onerror = () => reject(tx.error);
+          });
+        } catch (e) {}
+      },
+    };
+  })();
+
+  let _otherLeadsCache = [];
+  let _otherListMeta = null;
+  let _otherLastCheckedMs = 0;
+  let _otherSyncInFlight = null;
+  let _crossIndex = null;
+  let _crossIndexKey = "";
+  let _crossVersion = 0;
+
+  function normPhone10(raw) {
+    const d = String(raw || "").replace(/\D/g, "");
+    if (d.length === 11 && d.startsWith("1")) return d.slice(1);
+    return d.length === 10 ? d : "";
+  }
+
+  function extractLeadPhones(rec) {
+    if (!rec) return [];
+    const out = [];
+    const candidates = [
+      rec.cbr,
+      rec.CBR,
+      rec.phone,
+      rec.Phone,
+      rec.btn,
+      rec.BTN,
+    ];
+    for (let i = 0; i < candidates.length; i++) {
+      const p = normPhone10(candidates[i]);
+      if (p && !out.includes(p)) out.push(p);
+    }
+    return out;
+  }
+
+  function isDncStatus(status) {
+    const s = String(status || "")
+      .toLowerCase()
+      .trim();
+    if (!s) return false;
+    const configured = (Config.crossSync && Config.crossSync.dncStatuses) || [
+      "Do Not Call",
+      "Do Not Contact",
+      "DNC",
+      "Opt Out",
+    ];
+    return configured.some((x) => String(x).toLowerCase().trim() === s);
+  }
+
+  function isClosedElsewhereStatus(status) {
+    const s = String(status || "")
+      .toLowerCase()
+      .trim();
+    if (!s) return false;
+    const configured = (Config.crossSync &&
+      Config.crossSync.closedStatuses) || ["Sold", "Already has Fiber"];
+    return configured.some((x) => String(x).toLowerCase().trim() === s);
+  }
+
+  function invalidateCrossIndex() {
+    _crossVersion++;
+    _crossIndex = null;
+  }
+
+  function resolveTouchMs(rec) {
+    if (!rec) return 0;
+    let bestMs = 0;
+    const rawTouch =
+      rec.lastContacted || rec.lastTouchedOn || rec.LastTouchedOn;
+
+    if (rawTouch) {
+      const str = String(rawTouch).trim();
+      const parsed = new Date(str).getTime();
+      if (!isNaN(parsed)) {
+        bestMs = parsed;
+        // Preserve exact time of day if SharePoint stored a date-only LastTouchedOn
+        const isDateOnly =
+          /^\d{4}-\d{2}-\d{2}$/.test(str) || /T00:00:00(\.0+)?Z$/i.test(str);
+        if (isDateOnly && rec.modified) {
+          const modMs = new Date(rec.modified).getTime();
+          if (
+            !isNaN(modMs) &&
+            str.slice(0, 10) === new Date(modMs).toISOString().slice(0, 10)
+          ) {
+            bestMs = modMs;
+          }
+        }
+      }
+    }
+
+    const smsTouch = rec.SMSLastContacted || rec.smsLastContacted;
+    if (smsTouch) {
+      const smsMs = new Date(smsTouch).getTime();
+      if (!isNaN(smsMs) && smsMs > bestMs) bestMs = smsMs;
+    }
+
+    return bestMs;
+  }
+
+  async function resolveOtherListMeta() {
+    if (_otherListMeta) return _otherListMeta;
+    const otherListId = lists.otherLeadsList;
+    if (!otherListId) return null;
+
+    await resolveSiteIds();
+    const pref =
+      (Config.crossSync && Config.crossSync.otherLeadsSite) || "team";
+    const siteOrder =
+      pref === "leadship"
+        ? [siteIds.leadship, siteIds.team]
+        : [siteIds.team, siteIds.leadship];
+
+    for (const candidateSiteId of siteOrder) {
+      if (!candidateSiteId) continue;
+      try {
+        const res = await apiFetch(
+          `${base}/sites/${candidateSiteId}/lists/${otherListId}/columns?$select=name`,
+          { method: "GET" },
+        );
+        const cols = new Set(
+          (res && res.value ? res.value : []).map((c) => c.name),
+        );
+        _otherListMeta = {
+          siteId: candidateSiteId,
+          listId: otherListId,
+          columns: cols,
+        };
+        return _otherListMeta;
+      } catch (err) {
+        console.warn(
+          `[CrossSync] otherLeadsList not found on site ${candidateSiteId}:`,
+          err.message,
+        );
+      }
+    }
+
+    return null;
+  }
+
+  function needsOtherLeadsSync(force = false) {
+    if (Config.crossSync && Config.crossSync.enabled === false) return false;
+    if (force) return true;
+    if (_otherLastCheckedMs === 0) return true;
+    const ttl = (Config.crossSync && Config.crossSync.syncCooldownMs) ?? 180000;
+    return Date.now() - _otherLastCheckedMs >= ttl;
+  }
+
+  async function syncOtherLeads(lastSyncDate = null, existing = []) {
+    if (Config.crossSync && Config.crossSync.enabled === false) {
+      return { updatedLeads: [], newSyncDate: lastSyncDate };
+    }
+
+    const meta = await resolveOtherListMeta();
+    if (!meta) {
+      return {
+        updatedLeads: existing || _otherLeadsCache || [],
+        newSyncDate: lastSyncDate,
+      };
+    }
+
+    if (!existing || existing.length === 0) {
+      existing = await CrossDB.getAll();
+    }
+
+    const desiredCols = [
+      "Title",
+      "CBR",
+      "Phone",
+      "PhoneNumber",
+      "BTN",
+      "Status",
+      "LastTouchedOn",
+      "LastContacted",
+      "CallbackDateTime",
+      "SMSOptOut",
+      "SMSLastContacted",
+      "Created",
+      "Modified",
+    ];
+    const selectCols = desiredCols.filter((c) => meta.columns.has(c));
+    const selectQuery = selectCols.length
+      ? `expand=fields($select=${selectCols.join(",")})`
+      : "expand=fields";
+
+    const storedWatermark =
+      lastSyncDate || localStorage.getItem("RaimakAdminOtherLeadsLastSyncDate");
+    const effectiveSyncDate = existing.length === 0 ? null : storedWatermark;
+
+    let url = `${base}/sites/${meta.siteId}/lists/${meta.listId}/items?${selectQuery}&$select=id,createdDateTime,lastModifiedDateTime&$top=5000`;
+
+    if (effectiveSyncDate && typeof effectiveSyncDate === "string") {
+      const safeDate = effectiveSyncDate.split(".")[0] + "Z";
+      url += `&$filter=fields/Modified gt '${safeDate}'`;
+    }
+
+    const raw = await getAllItems(url);
+    _otherLastCheckedMs = Date.now();
+
+    if (raw.length === 0) {
+      _otherLeadsCache = existing;
+      invalidateCrossIndex();
+      return { updatedLeads: existing, newSyncDate: storedWatermark };
+    }
+
+    const normalized = raw.map((item) => {
+      const f = item.fields || {};
+      return {
+        id: String(item.id),
+        name: f.Title || "",
+        cbr: f.CBR || "",
+        phone: f.Phone || f.PhoneNumber || "",
+        btn: f.BTN || "",
+        status: f.Status || "New",
+        lastContacted: f.LastTouchedOn || f.LastContacted || null,
+        callbackAt: f.CallbackDateTime || null,
+        SMSOptOut: f.SMSOptOut === true || f.SMSOptOut === "true",
+        SMSLastContacted: f.SMSLastContacted || null,
+        createdAt: item.createdDateTime || f.Created || null,
+        modified:
+          f.Modified ||
+          item.lastModifiedDateTime ||
+          item.createdDateTime ||
+          null,
+      };
+    });
+
+    await CrossDB.saveBatch(normalized);
+
+    const map = new Map();
+    existing.forEach((r) => map.set(String(r.id), r));
+    normalized.forEach((r) => map.set(String(r.id), r));
+
+    const finalized = Array.from(map.values()).filter(
+      (r) => String(r.status || "").toLowerCase() !== "deleted",
+    );
+
+    const validTs = normalized
+      .map((r) => new Date(r.modified).getTime())
+      .filter((t) => !isNaN(t));
+
+    let newSyncDate = storedWatermark;
+    if (validTs.length > 0) {
+      newSyncDate = new Date(Math.max(...validTs)).toISOString();
+      localStorage.setItem("RaimakAdminOtherLeadsLastSyncDate", newSyncDate);
+    }
+
+    _otherLeadsCache = finalized;
+    invalidateCrossIndex();
+
+    return { updatedLeads: finalized, newSyncDate };
+  }
+
+  // On-demand wrapper with TTL + in-flight deduplication
+  async function ensureOtherLeadsFresh(force = false) {
+    if (!needsOtherLeadsSync(force)) {
+      return {
+        updatedLeads:
+          (typeof State !== "undefined" &&
+            Array.isArray(State.otherLeads) &&
+            State.otherLeads.length > 0 &&
+            State.otherLeads) ||
+          _otherLeadsCache,
+        newSyncDate:
+          (typeof State !== "undefined" && State.lastOtherLeadsSyncDate) ||
+          localStorage.getItem("RaimakAdminOtherLeadsLastSyncDate"),
+        didSync: false,
+      };
+    }
+
+    if (_otherSyncInFlight) return _otherSyncInFlight;
+
+    _otherSyncInFlight = (async () => {
+      try {
+        const existing =
+          typeof State !== "undefined" && Array.isArray(State.otherLeads)
+            ? State.otherLeads
+            : _otherLeadsCache;
+        const watermark =
+          (typeof State !== "undefined" && State.lastOtherLeadsSyncDate) ||
+          localStorage.getItem("RaimakAdminOtherLeadsLastSyncDate");
+
+        const result = await syncOtherLeads(watermark, existing);
+
+        if (typeof State !== "undefined") {
+          State.otherLeads = result.updatedLeads;
+          State.lastOtherLeadsSyncDate = result.newSyncDate;
+        }
+        return { ...result, didSync: true };
+      } catch (err) {
+        console.warn("[CrossSync] On-demand sync skipped:", err.message);
+        return {
+          updatedLeads: _otherLeadsCache,
+          newSyncDate: localStorage.getItem(
+            "RaimakAdminOtherLeadsLastSyncDate",
+          ),
+          didSync: false,
+        };
+      } finally {
+        _otherSyncInFlight = null;
+      }
+    })();
+
+    return _otherSyncInFlight;
+  }
+
+  function getCrossPhoneIndex() {
+    const localLeads =
+      typeof State !== "undefined" && Array.isArray(State.leads)
+        ? State.leads
+        : [];
+    const otherLeads =
+      typeof State !== "undefined" &&
+      Array.isArray(State.otherLeads) &&
+      State.otherLeads.length > 0
+        ? State.otherLeads
+        : _otherLeadsCache;
+
+    const key = `${localLeads.length}_${otherLeads.length}_${_crossVersion}`;
+    if (_crossIndex && _crossIndexKey === key) return _crossIndex;
+
+    const map = new Map();
+    const indexRecord = (rec, origin) => {
+      const phones = extractLeadPhones(rec);
+      for (let i = 0; i < phones.length; i++) {
+        const p = phones[i];
+        if (!map.has(p)) map.set(p, []);
+        map.get(p).push({ origin, rec });
+      }
+    };
+
+    for (let i = 0; i < localLeads.length; i++) {
+      indexRecord(localLeads[i], "local");
+    }
+    for (let i = 0; i < otherLeads.length; i++) {
+      indexRecord(otherLeads[i], "sibling");
+    }
+
+    _crossIndex = map;
+    _crossIndexKey = key;
+    return map;
+  }
+
+  function getCrossLeadState(lead) {
+    const empty = {
+      isShared: false,
+      hasLocalDuplicates: false,
+      isDnc: false,
+      isSmsOptOut: false,
+      isClosedElsewhere: false,
+      inCrossCoolOff: false,
+      coolOffReason: "",
+      siblingLastMs: 0,
+      siblingMatches: [],
+      localDuplicateMatches: [],
+    };
+
+    if (!lead || (Config.crossSync && Config.crossSync.enabled === false)) {
+      return empty;
+    }
+
+    const phones = extractLeadPhones(lead);
+    if (!phones.length) return empty;
+
+    const index = getCrossPhoneIndex();
+    const localMap = new Map();
+    const siblingMap = new Map();
+
+    for (let i = 0; i < phones.length; i++) {
+      const hits = index.get(phones[i]) || [];
+      for (let j = 0; j < hits.length; j++) {
+        const { origin, rec } = hits[j];
+        if (origin === "local") localMap.set(String(rec.id), rec);
+        else siblingMap.set(String(rec.id), rec);
+      }
+    }
+
+    const selfId = String(lead.id || "");
+    const localDuplicates = Array.from(localMap.values()).filter(
+      (r) => String(r.id) !== selfId,
+    );
+    const siblings = Array.from(siblingMap.values());
+
+    let isDnc = isDncStatus(lead.status);
+    let isSmsOptOut = lead.SMSOptOut === true || lead.smsOptOut === true;
+    let isClosedElsewhere = false;
+    let otherLocalLastMs = 0;
+    let siblingLastMs = 0;
+    let siblingHasPendingOrder = false;
+    let siblingHasActiveCallback = false;
+
+    const cfg = Config.crossSync || {};
+    const nowMs = Date.now();
+    const localCoolOffMs =
+      ((Config.rules && Config.rules.coolOffDays) || 2) * 86400000;
+    const crossCoolOffMs = (cfg.crossCoolOffDays ?? 2) * 86400000;
+
+    for (let i = 0; i < localDuplicates.length; i++) {
+      const r = localDuplicates[i];
+      if (isDncStatus(r.status)) isDnc = true;
+      if (r.SMSOptOut === true || r.smsOptOut === true) isSmsOptOut = true;
+      if (isClosedElsewhereStatus(r.status)) isClosedElsewhere = true;
+      const t = resolveTouchMs(r);
+      if (t > otherLocalLastMs) otherLocalLastMs = t;
+    }
+
+    for (let i = 0; i < siblings.length; i++) {
+      const r = siblings[i];
+      const stLower = String(r.status || "")
+        .toLowerCase()
+        .trim();
+      if (isDncStatus(r.status)) isDnc = true;
+      if (r.SMSOptOut === true || r.smsOptOut === true) isSmsOptOut = true;
+      if (isClosedElsewhereStatus(r.status)) isClosedElsewhere = true;
+      if (stLower === "pending order") siblingHasPendingOrder = true;
+
+      if (r.callbackAt) {
+        const cbMs = new Date(r.callbackAt).getTime();
+        // Yield if Regular LMS has an upcoming callback (or due within the cool-off window)
+        if (!isNaN(cbMs) && cbMs >= nowMs - crossCoolOffMs) {
+          siblingHasActiveCallback = true;
+        }
+      }
+
+      const t = resolveTouchMs(r);
+      if (t > siblingLastMs) siblingLastMs = t;
+    }
+
+    let inCrossCoolOff = false;
+    let coolOffReason = "";
+
+    // 1. Regular LMS touched this customer within the cross cool-off window
+    if (siblingLastMs > 0 && nowMs - siblingLastMs < crossCoolOffMs) {
+      inCrossCoolOff = true;
+      const hrs = Math.max(1, Math.round((nowMs - siblingLastMs) / 3600000));
+      coolOffReason = `Worked in Regular LMS ${hrs}h ago`;
+    }
+    // 2. Regular LMS holds an active Pending Order or scheduled callback
+    else if (
+      cfg.respectOtherPendingAndCallbacks !== false &&
+      (siblingHasPendingOrder || siblingHasActiveCallback)
+    ) {
+      inCrossCoolOff = true;
+      coolOffReason = siblingHasPendingOrder
+        ? "Pending Order in Regular LMS"
+        : "Callback scheduled in Regular LMS";
+    }
+    // 3. Same-list duplicate in Admin LMS was worked within local cool-off
+    else if (
+      otherLocalLastMs > 0 &&
+      nowMs - otherLocalLastMs < localCoolOffMs
+    ) {
+      inCrossCoolOff = true;
+      coolOffReason = "Duplicate worked locally within cool-off";
+    }
+
+    return {
+      isShared: siblings.length > 0,
+      hasLocalDuplicates: localDuplicates.length > 0,
+      isDnc,
+      isSmsOptOut: isSmsOptOut || isDnc,
+      isClosedElsewhere,
+      inCrossCoolOff,
+      coolOffReason,
+      siblingLastMs,
+      siblingMatches: siblings,
+      localDuplicateMatches: localDuplicates,
+    };
+  }
+
+  // ============================================================
   // 📱 SMS HISTORY & MESSAGING API (Delta Cached)
   // ============================================================
   const SMSApi = {
@@ -1500,7 +2033,7 @@ const Graph = (() => {
   }
 
   function isInCoolOff(lead) {
-    // Temporary Frontier NC/SC blackout: 12/4/26 11:00 PM EST to 12/7/26 8:00 AM EST
+    // Temporary Frontier NC/SC blackout
     const leadState = (lead.state || "").trim().toUpperCase();
     const isBlackoutState =
       leadState === "NC" ||
@@ -1518,8 +2051,13 @@ const Graph = (() => {
       }
     }
 
-    const currentStatus = (lead.status || "").trim().toLowerCase();
+    // Reactive Regular LMS & Local Duplicate Shield
+    const cross = getCrossLeadState(lead);
+    if (cross.isDnc || cross.isClosedElsewhere || cross.inCrossCoolOff) {
+      return true;
+    }
 
+    const currentStatus = (lead.status || "").trim().toLowerCase();
     if (currentStatus === "new") return false;
 
     if (!lead.lastContacted) return false;
@@ -1622,5 +2160,12 @@ const Graph = (() => {
     getLeadMessages: SMSApi.getLeadMessages,
     sendTextMessage: SMSApi.sendTextMessage,
     syncSMSHistory: SMSApi.syncSMSHistory,
+    syncOtherLeads,
+    ensureOtherLeadsFresh,
+    needsOtherLeadsSync,
+    getCrossLeadState,
+    isDncStatus,
+    invalidateCrossIndex,
+    clearOtherLeadsCache: CrossDB.clear,
   };
 })();
