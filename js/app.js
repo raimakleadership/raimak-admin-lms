@@ -703,6 +703,7 @@ window.addEventListener("DOMContentLoaded", async function () {
 
     // If they aren't suspended, load the rest of the app!
     showAppShell();
+    LightTickets.init();
     Points.initHUDAutoHider();
     // ==========================================
     // 🛑 THE SUSPENSION GATEKEEPER

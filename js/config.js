@@ -24,6 +24,7 @@ const Config = {
       rewardOrdersList: "06A1DC4C-F120-4BF6-9E53-F5ECE25A58BD",
       smsHistory: "0c8a19d2-6463-4891-a99d-37886c22820e",
       vzlmsConfig: "08bd72de-270c-4df3-ac3c-f1a6be612b3b",
+      lightTickets: "a60cb20d-9042-4d1f-81ca-2ffeefab3b92",
     },
     graphBase: "https://graph.microsoft.com/v1.0",
   },

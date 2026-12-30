@@ -2097,6 +2097,21 @@ const Graph = (() => {
   // ============================================================
   //  REWARD SHOP (TREMENDOUS API MIDDLEMAN)
   // ============================================================
+  // ============================================================
+  //  LIGHT TICKETS (SUPPORT)
+  // ============================================================
+  async function createSupportTicket(payload) {
+    await resolveSiteIds();
+
+    const listId = lists.lightTickets || "a60cb20d-9042-4d1f-81ca-2ffeefab3b92";
+    const url =
+      base + "/sites/" + siteIds.leadship + "/lists/" + listId + "/items";
+
+    return await apiFetch(url, {
+      method: "POST",
+      body: { fields: payload },
+    });
+  }
 
   async function createRewardOrder(agentEmail, rewardId, cost) {
     if (!agentEmail || !rewardId || !cost) {
@@ -2167,5 +2182,6 @@ const Graph = (() => {
     isDncStatus,
     invalidateCrossIndex,
     clearOtherLeadsCache: CrossDB.clear,
+    createSupportTicket,
   };
 })();
